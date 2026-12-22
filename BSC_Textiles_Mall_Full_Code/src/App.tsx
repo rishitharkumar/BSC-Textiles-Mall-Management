@@ -39,7 +39,7 @@ function defaultGroomingDraft(employee: Employee) {
   const end = isFemale ? (start === "11:00" ? "21:00" : start === "10:30" ? "20:30" : "20:00") : (start === "11:00" ? "" : start === "10:30" ? "21:30" : "21:00");
   return { hair_tied: !isFemale, shoes: false, decent_dress: false, phone_clear: false, chocolate_clear: false,
     arrival_time: start, shift_start_time: start, scheduled_leave_time: end, closing_time: "",
-    attendance_status: "P", half_day_approved: false, half_day_approval_note: "" };
+    attendance_status: "", half_day_approved: false, half_day_approval_note: "" };
 }
 
 export default function App() {
@@ -118,12 +118,21 @@ export default function App() {
       const marks: Record<string, "P" | "A" | "H"> = {};
       (a.data || []).forEach((r: any) => { marks[r.employee_id] = r.status; });
       setAttendanceMarks(marks);
+      const attendanceStatusByEmployee: Record<string, string> = {};
+      (a.data || []).forEach((r: any) => { attendanceStatusByEmployee[r.employee_id] = r.status || ""; });
       const drafts: Record<string, any> = {};
       (g.data || []).forEach((r: any) => {
+        const savedItems = r.grooming_items || {};
         drafts[r.employee_id] = {
-          ...(r.grooming_items || {}), arrival_time: r.arrival_time || "", shift_start_time: r.shift_start_time || "",
+          hair_tied: !!savedItems.hair_tied,
+          shoes: !!savedItems.shoes,
+          decent_dress: !!savedItems.decent_dress,
+          phone_clear: !!(savedItems.phone_not_used ?? savedItems.phone_clear),
+          chocolate_clear: !!(savedItems.no_chocolate ?? savedItems.chocolate_clear),
+          arrival_time: r.arrival_time || "", shift_start_time: r.shift_start_time || "",
           scheduled_leave_time: r.scheduled_leave_time || "", closing_time: r.closing_time || "",
-          attendance_status: r.attendance_status || "P", half_day_approved: !!r.half_day_approved,
+          attendance_status: attendanceStatusByEmployee[r.employee_id] || r.attendance_status || "",
+          half_day_approved: !!r.half_day_approved,
           half_day_approval_note: r.half_day_approval_note || ""
         };
       });
@@ -206,6 +215,9 @@ export default function App() {
     if (!supabase || !session || !profile) return;
     const draft = { ...defaultGroomingDraft(employee), ...(groomingDraft[employee.id] || {}) };
     const isFemale = ["female", "f", "ladies"].includes((employee.gender || "").toLowerCase());
+    if (!draft.attendance_status) {
+      setError(`Select Present, Absent or Half Day for ${employee.full_name} before saving.`); return;
+    }
     if (draft.attendance_status === "A") {
       setBusy(true); setError(""); setNotice("");
       try {
@@ -228,6 +240,14 @@ export default function App() {
       no_chocolate: !!draft.chocolate_clear
     };
     const groomingPassed = Object.values(items).every(Boolean);
+    if (!groomingPassed) {
+      const missing = Object.entries(items).filter(([, passed]) => !passed).map(([key]) => ({
+        hair_tied: "Hair tied", shoes: "Shoes", decent_dress: "Decent dress",
+        phone_not_used: "No phone", no_chocolate: "No chocolate"
+      } as Record<string, string>)[key] || key);
+      setError(`${employee.full_name}: cannot save ${draft.attendance_status === "H" ? "Half Day" : "Present"}. Complete these grooming checks first: ${missing.join(", ")}.`);
+      return;
+    }
     if (!draft.arrival_time || !draft.shift_start_time) {
       setError(`Enter arrival time and shift start time for ${employee.full_name}.`); return;
     }
@@ -376,6 +396,7 @@ export default function App() {
             const elevenMale = !female && d.shift_start_time === "11:00";
             const checks = [ ...(female ? [{ key: "hair_tied", label: "Hair tied" }] : []), { key: "shoes", label: "Shoes" }, { key: "decent_dress", label: "Decent dress" }, { key: "phone_clear", label: "No phone" }, { key: "chocolate_clear", label: "No chocolate" } ];
             const existing = attendance.find(a => a.employee_id === e.id);
+            const selectedAttendanceStatus = d.attendance_status || existing?.status || "";
             return <tr key={e.id}>
               <td><b>{e.full_name}</b><br/><small>{e.emp_code || "—"} · {floorName(e.floor_id)} / {sectionName(e.section_id)}</small><br/><small>Current attendance: {existing?.status === "P" ? "Present" : existing?.status === "A" ? "Absent" : existing?.status === "H" ? "Half Day" : "Not marked"}</small></td>
               <td>{e.gender || "Not set"}<br/><small>{e.shift || "Shift not set"}</small></td>
@@ -383,7 +404,7 @@ export default function App() {
               <td><select style={{ ...field, minWidth: 105 }} value={d.shift_start_time || "10:00"} onChange={ev => { const v = ev.target.value; const end = female ? (v === "10:00" ? "20:00" : v === "10:30" ? "20:30" : "21:00") : (v === "10:00" ? "21:00" : v === "10:30" ? "21:30" : ""); updateGroomingDraft(e, { shift_start_time: v, scheduled_leave_time: end }); }}><option value="10:00">10:00 AM</option><option value="10:30">10:30 AM</option><option value="11:00">11:00 AM</option></select></td>
               <td>{elevenMale ? <label>Today's closing<input style={{ ...field, minWidth: 110 }} type="time" value={d.closing_time || ""} onChange={ev => updateGroomingDraft(e, { closing_time: ev.target.value })}/></label> : <input style={{ ...field, minWidth: 110 }} type="time" value={d.scheduled_leave_time || ""} onChange={ev => updateGroomingDraft(e, { scheduled_leave_time: ev.target.value })}/>}</td>
               <td><div style={{ display: "grid", gap: 5 }}>{checks.map(c => <label key={c.key} style={{ display: "flex", gap: 6, alignItems: "center", whiteSpace: "nowrap" }}><input type="checkbox" checked={!!d[c.key]} onChange={ev => updateGroomingDraft(e, { [c.key]: ev.target.checked })}/><small>{c.label}</small></label>)}</div></td>
-              <td><select style={{ ...field, minWidth: 105 }} value={d.attendance_status || "P"} onChange={ev => updateGroomingDraft(e, { attendance_status: ev.target.value, half_day_approved: ev.target.value === "H" ? !!d.half_day_approved : false })}><option value="P">Present</option><option value="A">Absent</option><option value="H">Half Day</option></select>{d.attendance_status === "H" && <label style={{ display: "flex", gap: 5, marginTop: 6, alignItems: "center" }}><input type="checkbox" checked={!!d.half_day_approved} onChange={ev => updateGroomingDraft(e, { half_day_approved: ev.target.checked })}/><small>Supervisor approved</small></label>}{d.attendance_status === "H" && <><small>{female ? "Half-day scheduled leave: 3:40 PM" : "Half-day scheduled leave: 4:10 PM"}</small><input style={{ ...field, marginTop: 5, minWidth: 130 }} placeholder="Approval note" value={d.half_day_approval_note || ""} onChange={ev => updateGroomingDraft(e, { half_day_approval_note: ev.target.value })}/></>}</td>
+              <td><select style={{ ...field, minWidth: 105 }} value={selectedAttendanceStatus} onChange={ev => updateGroomingDraft(e, { attendance_status: ev.target.value, half_day_approved: ev.target.value === "H" ? !!d.half_day_approved : false })}><option value="">Not marked</option><option value="P">Present</option><option value="A">Absent</option><option value="H">Half Day</option></select>{selectedAttendanceStatus === "H" && <label style={{ display: "flex", gap: 5, marginTop: 6, alignItems: "center" }}><input type="checkbox" checked={!!d.half_day_approved} onChange={ev => updateGroomingDraft(e, { half_day_approved: ev.target.checked })}/><small>Supervisor approved</small></label>}{selectedAttendanceStatus === "H" && <><small>{female ? "Half-day scheduled leave: 3:40 PM" : "Half-day scheduled leave: 4:10 PM"}</small><input style={{ ...field, marginTop: 5, minWidth: 130 }} placeholder="Approval note" value={d.half_day_approval_note || ""} onChange={ev => updateGroomingDraft(e, { half_day_approval_note: ev.target.value })}/></>}</td>
               <td><button className="primary" disabled={busy} onClick={() => saveGroomingAndAttendance(e)}><Save size={14}/> Save check</button></td>
             </tr>;
           })}
