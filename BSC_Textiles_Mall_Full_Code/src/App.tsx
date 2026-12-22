@@ -9,7 +9,7 @@ import {
 
 type Role = "master_admin" | "floor_manager" | "section_supervisor";
 type Profile = { id: string; full_name: string; role: Role; floor_id: string | null; section_id: string | null; active: boolean };
-type Employee = { id: string; emp_code: string | null; full_name: string; phone: string | null; section_id: string | null; floor_id: string | null; designation: string | null; department: string | null; active: boolean };
+type Employee = { id: string; emp_code: string | null; full_name: string; phone: string | null; gender: string | null; shift: string | null; section_id: string | null; floor_id: string | null; designation: string | null; department: string | null; active: boolean };
 type Floor = { id: string; name: string; sort_order?: number };
 type Section = { id: string; name: string; floor_id: string | null };
 type Task = { id: string; floor_id: string | null; department: string; task_text: string; shift_type: "opening" | "closing" | "both"; sort_order: number; active: boolean };
@@ -21,6 +21,26 @@ const btn: CSSProperties = { border: "1px solid #d8c99f", borderRadius: 9, paddi
 const field: CSSProperties = { width: "100%", padding: "10px 12px", border: "1px solid #dedfd4", borderRadius: 8, background: "white", color: "#18382f", accentColor: "#c6a45c" };
 const panel: CSSProperties = { background: "#fffefa", border: "1px solid #e8e5da", borderRadius: 14, padding: 20, marginBottom: 16, color: "#18382f" };
 const tableStyle: CSSProperties = { width: "100%", borderCollapse: "collapse", fontSize: 14 };
+
+function timeMinutes(value: string) {
+  if (!value || !/^\d{2}:\d{2}$/.test(value)) return null;
+  const [h, m] = value.split(":").map(Number);
+  return h * 60 + m;
+}
+function timeFromMinutes(value: number) {
+  const n = ((value % 1440) + 1440) % 1440;
+  return `${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`;
+}
+function defaultGroomingDraft(employee: Employee) {
+  const gender = (employee.gender || "").toLowerCase();
+  const isFemale = gender === "female" || gender === "f" || gender === "ladies";
+  const shiftText = (employee.shift || "").toLowerCase();
+  const start = shiftText.includes("11:00") || shiftText.includes("11 am") ? "11:00" : shiftText.includes("10:30") ? "10:30" : "10:00";
+  const end = isFemale ? (start === "11:00" ? "21:00" : start === "10:30" ? "20:30" : "20:00") : (start === "11:00" ? "" : start === "10:30" ? "21:30" : "21:00");
+  return { hair_tied: !isFemale, shoes: false, decent_dress: false, phone_clear: false, chocolate_clear: false,
+    arrival_time: start, shift_start_time: start, scheduled_leave_time: end, closing_time: "",
+    attendance_status: "P", half_day_approved: false, half_day_approval_note: "" };
+}
 
 export default function App() {
   const [session, setSession] = useState<any>(null);
@@ -52,7 +72,8 @@ export default function App() {
   const [attendanceSectionFilter, setAttendanceSectionFilter] = useState("all");
   const [attendanceDesignationFilter, setAttendanceDesignationFilter] = useState("all");
   const [attendanceDate, setAttendanceDate] = useState(todayISO());
-  const [attendanceMarks, setAttendanceMarks] = useState<Record<string, "P" | "A">>({});
+  const [attendanceMarks, setAttendanceMarks] = useState<Record<string, "P" | "A" | "H">>({});
+  const [groomingDraft, setGroomingDraft] = useState<Record<string, any>>({});
   const [stockDate, setStockDate] = useState(todayISO());
   const [salesDate, setSalesDate] = useState(todayISO());
   const [fromDate, setFromDate] = useState(todayISO());
@@ -80,22 +101,33 @@ export default function App() {
       if (p.error) throw new Error(`Profile: ${p.error.message}`);
       if (!p.data?.active) throw new Error("Your account is inactive. Contact the Master Admin.");
       setProfile(p.data as Profile);
-      const [e, f, s, a, st, sa, tl, ci] = await Promise.all([
+      const [e, f, s, a, g, st, sa, tl, ci] = await Promise.all([
         supabase.from("employees").select("*").order("full_name"),
         supabase.from("floors").select("*").order("sort_order"),
         supabase.from("sections").select("*").order("name"),
         supabase.from("attendance_daily").select("*").eq("work_date", attendanceDate),
+        supabase.from("grooming_checks").select("*").eq("work_date", attendanceDate),
         supabase.from("stock_entries").select("*").eq("entry_date", stockDate),
         supabase.from("sales_entries").select("*").eq("entry_date", salesDate),
         supabase.from("checklist_task_library").select("*").eq("active", true).order("sort_order"),
         supabase.from("checklist_inspections").select("*").order("created_at", { ascending: false }).limit(100)
       ]);
-      for (const r of [e, f, s, a, st, sa, tl, ci]) if (r.error) throw new Error(r.error.message);
+      for (const r of [e, f, s, a, g, st, sa, tl, ci]) if (r.error) throw new Error(r.error.message);
       setEmployees((e.data || []) as Employee[]); setFloors((f.data || []) as Floor[]); setSections((s.data || []) as Section[]);
       setAttendance(a.data || []); setStock(st.data || []); setSales(sa.data || []); setTasks((tl.data || []) as Task[]); setInspections(ci.data || []);
-      const marks: Record<string, "P" | "A"> = {};
+      const marks: Record<string, "P" | "A" | "H"> = {};
       (a.data || []).forEach((r: any) => { marks[r.employee_id] = r.status; });
       setAttendanceMarks(marks);
+      const drafts: Record<string, any> = {};
+      (g.data || []).forEach((r: any) => {
+        drafts[r.employee_id] = {
+          ...(r.grooming_items || {}), arrival_time: r.arrival_time || "", shift_start_time: r.shift_start_time || "",
+          scheduled_leave_time: r.scheduled_leave_time || "", closing_time: r.closing_time || "",
+          attendance_status: r.attendance_status || "P", half_day_approved: !!r.half_day_approved,
+          half_day_approval_note: r.half_day_approval_note || ""
+        };
+      });
+      setGroomingDraft(drafts);
       if (!checkFloor && p.data.floor_id) setCheckFloor(p.data.floor_id);
       if (!checkManager) setCheckManager(p.data.full_name || session.user.email || "");
     } catch (err: any) { setError(err.message || "Unable to load data."); }
@@ -127,6 +159,7 @@ export default function App() {
   ), [activeEmployees, attendanceFloorFilter, attendanceSectionFilter, attendanceDesignationFilter]);
   const attendancePresent = Object.values(attendanceMarks).filter(x => x === "P").length;
   const attendanceAbsent = Object.values(attendanceMarks).filter(x => x === "A").length;
+  const attendanceHalfDay = Object.values(attendanceMarks).filter(x => x === "H").length;
   const totalSales = sales.reduce((sum, x) => sum + Number(x.amount || 0), 0);
   const totalStock = stock.reduce((sum, x) => sum + Number(x.stock_value || 0), 0);
   const floorName = (id: string | null) => floors.find(x => x.id === id)?.name || "Unassigned";
@@ -165,17 +198,88 @@ export default function App() {
     const url = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a"); a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
   }
-  async function saveAttendance() {
-    if (!supabase) return; setBusy(true); setError("");
+  function updateGroomingDraft(employee: Employee, patch: Record<string, any>) {
+    setGroomingDraft(v => ({ ...v, [employee.id]: { ...defaultGroomingDraft(employee), ...(v[employee.id] || {}), ...patch } }));
+  }
+
+  async function saveGroomingAndAttendance(employee: Employee) {
+    if (!supabase || !session || !profile) return;
+    const draft = { ...defaultGroomingDraft(employee), ...(groomingDraft[employee.id] || {}) };
+    const isFemale = ["female", "f", "ladies"].includes((employee.gender || "").toLowerCase());
+    if (draft.attendance_status === "A") {
+      setBusy(true); setError(""); setNotice("");
+      try {
+        const { error: absentError } = await supabase.from("attendance_daily").upsert({
+          employee_id: employee.id, work_date: attendanceDate, status: "A", marked_by: session.user.id,
+          note: "Absent marked by supervisor/floor-in-charge."
+        }, { onConflict: "employee_id,work_date" });
+        if (absentError) throw absentError;
+        setNotice(`${employee.full_name}: attendance saved as Absent.`);
+        await loadAll();
+      } catch (err: any) { setError(err.message || "Could not save absent attendance."); }
+      finally { setBusy(false); }
+      return;
+    }
+    const items = {
+      ...(isFemale ? { hair_tied: !!draft.hair_tied } : {}),
+      shoes: !!draft.shoes,
+      decent_dress: !!draft.decent_dress,
+      phone_not_used: !!draft.phone_clear,
+      no_chocolate: !!draft.chocolate_clear
+    };
+    const groomingPassed = Object.values(items).every(Boolean);
+    if (!draft.arrival_time || !draft.shift_start_time) {
+      setError(`Enter arrival time and shift start time for ${employee.full_name}.`); return;
+    }
+    const isMaleEleven = !isFemale && draft.shift_start_time === "11:00";
+    if (draft.attendance_status === "H" && !draft.half_day_approved) {
+      setError(`Half Day for ${employee.full_name} requires supervisor/floor-in-charge confirmation.`); return;
+    }
+    const scheduledLeave = draft.attendance_status === "H"
+      ? (isFemale ? "15:40" : "16:10")
+      : (isMaleEleven ? draft.closing_time : draft.scheduled_leave_time);
+    if (!scheduledLeave) {
+      setError(isMaleEleven ? `Enter today's closing time for ${employee.full_name}.` : `Enter scheduled leaving time for ${employee.full_name}.`); return;
+    }
+    const startMins = timeMinutes(draft.shift_start_time);
+    const arrivalMins = timeMinutes(draft.arrival_time);
+    const leaveMins = timeMinutes(scheduledLeave);
+    if (startMins === null || arrivalMins === null || leaveMins === null) {
+      setError("Enter valid times in 24-hour format."); return;
+    }
+    const lateMinutes = Math.max(0, arrivalMins - startMins);
+    const expectedLeave = timeFromMinutes(leaveMins + lateMinutes);
+    setBusy(true); setError(""); setNotice("");
     try {
-      const rows = employees.filter(e => e.active && attendanceMarks[e.id]).map(e => ({ employee_id: e.id, work_date: attendanceDate, status: attendanceMarks[e.id], marked_by: session.user.id }));
-      if (!rows.length) throw new Error("Select P or A for at least one employee before saving.");
-      const { error } = await supabase.from("attendance_daily").upsert(rows, { onConflict: "employee_id,work_date" });
-      if (error) throw error;
-      setNotice(`Attendance saved/updated for ${rows.length} employees on ${attendanceDate}.`); await loadAll();
-    } catch (e: any) { setError(e.message || "Could not save attendance."); }
+      const { error: groomingError } = await supabase.from("grooming_checks").upsert({
+        employee_id: employee.id, work_date: attendanceDate, gender: employee.gender || "",
+        grooming_items: items, grooming_passed: groomingPassed,
+        arrival_time: draft.arrival_time, shift_start_time: draft.shift_start_time,
+        scheduled_leave_time: scheduledLeave, expected_leave_time: expectedLeave,
+        closing_time: isMaleEleven ? draft.closing_time : null,
+        attendance_status: draft.attendance_status,
+        half_day_approved: draft.attendance_status === "H" && !!draft.half_day_approved,
+        half_day_approved_by: draft.attendance_status === "H" && draft.half_day_approved ? session.user.id : null,
+        half_day_approval_note: draft.half_day_approval_note || null,
+        checked_by: session.user.id, updated_at: new Date().toISOString()
+      }, { onConflict: "employee_id,work_date" });
+      if (groomingError) throw groomingError;
+      if (groomingPassed) {
+        const { error: attendanceError } = await supabase.from("attendance_daily").upsert({
+          employee_id: employee.id, work_date: attendanceDate,
+          status: draft.attendance_status === "H" ? "H" : "P", marked_by: session.user.id,
+          note: draft.attendance_status === "H" ? (draft.half_day_approval_note || "Half Day approved by supervisor/floor-in-charge") : `Grooming cleared. Expected leaving time ${expectedLeave}.`
+        }, { onConflict: "employee_id,work_date" });
+        if (attendanceError) throw attendanceError;
+      }
+      setNotice(groomingPassed
+        ? `${employee.full_name}: grooming saved and attendance updated to ${draft.attendance_status === "H" ? "Half Day" : "Present"}. Expected leaving time: ${expectedLeave}.`
+        : `${employee.full_name}: grooming check saved with action required. Attendance was not automatically marked Present.`);
+      await loadAll();
+    } catch (err: any) { setError(err.message || "Could not save grooming check and attendance."); }
     finally { setBusy(false); }
   }
+
   async function addStockOrSales(e: FormEvent, table: "stock_entries" | "sales_entries") {
     e.preventDefault(); if (!supabase) return; setBusy(true); setError("");
     try {
@@ -248,11 +352,44 @@ export default function App() {
     <main className="main"><header><button className="mobile-menu" onClick={() => setMobileNav(!mobileNav)}><Menu /></button><div><span className="eyebrow">BSC TEXTILES MALL</span><h2>{page}</h2></div><div className="user"><span>{profile?.full_name || session.user.email}</span><button className="icon-btn" onClick={loadAll}><RefreshCw size={17} /></button></div></header>
       {error && <div className="alert"><AlertTriangle size={17} />{error}<button onClick={() => setError("")}>×</button></div>}
       {notice && <div style={{ ...panel, padding: 12, borderColor: "#a8d9bd", color: "#17633b" }}>{notice}<button style={{ ...btn, float: "right", padding: "2px 8px" }} onClick={() => setNotice("")}>×</button></div>}
-      {page === "Overview" && <><section className="welcome"><div><p className="eyebrow">LIVE OPERATIONS</p><h1>Good day, {profile?.full_name?.split(" ")[0] || "Team"}.</h1><p className="muted">Today's operational snapshot · {today}</p></div><span className="role"><ShieldCheck size={16} />{profile?.role?.replaceAll("_", " ")}</span></section><section className="stats"><Stat title="Active Employees" value={employees.filter(x => x.active).length.toString()} hint="Employee master" /><Stat title="Attendance Today" value={attendance.filter(x => x.work_date === today).length.toString()} hint="Daily P/A records" /><Stat title="Today's Sales" value={money(totalSales)} hint="Sales entries" /><Stat title="Today's Stock Value" value={money(totalStock)} hint="Stock entries" /></section><section className="panel"><h3>Quick actions</h3><p className="muted">Select an operational module.</p><div className="quick">{["Employees", "Attendance", "Daily Checklist", "Stock", "Sales", "Reports"].map(x => <button key={x} onClick={() => setPage(x)}>{x}<span>→</span></button>)}</div></section></>}
+      {page === "Overview" && <><section className="welcome"><div><p className="eyebrow">LIVE OPERATIONS</p><h1>Good day, {profile?.full_name?.split(" ")[0] || "Team"}.</h1><p className="muted">Today's operational snapshot · {today}</p></div><span className="role"><ShieldCheck size={16} />{profile?.role?.replaceAll("_", " ")}</span></section><section className="stats"><Stat title="Active Employees" value={employees.filter(x => x.active).length.toString()} hint="Employee master" /><Stat title="Attendance Today" value={attendance.filter(x => x.work_date === today).length.toString()} hint="Grooming-linked attendance" /><Stat title="Today's Sales" value={money(totalSales)} hint="Sales entries" /><Stat title="Today's Stock Value" value={money(totalStock)} hint="Stock entries" /></section><section className="panel"><h3>Quick actions</h3><p className="muted">Select an operational module.</p><div className="quick">{["Employees", "Attendance", "Daily Checklist", "Stock", "Sales", "Reports"].map(x => <button key={x} onClick={() => setPage(x)}>{x}<span>→</span></button>)}</div></section></>}
 
       {page === "Employees" && <section className="panel"><div className="panel-head"><div><h3>Employee master</h3><p className="muted">{employeeFilteredEmployees.length} of {activeEmployees.length} active employees shown within your assigned access.</p></div></div><div className="search"><Search size={17} /><input placeholder="Search name, employee code or phone" value={search} onChange={e => setSearch(e.target.value)} /></div><div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0 16px" }}><label style={{ minWidth: 190, flex: "1 1 190px" }}>Filter by Floor<select style={field} value={employeeFloorFilter} onChange={e => setEmployeeFloorFilter(e.target.value)}><option value="all">All Floors</option><option value="unassigned">Unassigned Floor</option>{floors.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label><label style={{ minWidth: 190, flex: "1 1 190px" }}>Filter by Section<select style={field} value={employeeSectionFilter} onChange={e => setEmployeeSectionFilter(e.target.value)}><option value="all">All Sections</option><option value="unassigned">Unassigned Section</option>{sections.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label><label style={{ minWidth: 190, flex: "1 1 190px" }}>Filter by Designation<select style={field} value={employeeDesignationFilter} onChange={e => setEmployeeDesignationFilter(e.target.value)}><option value="all">All Designations</option><option value="unassigned">Unassigned Designation</option>{designationOptions.map(d => <option key={d} value={d}>{d}</option>)}</select></label><button style={{ ...btn, alignSelf: "end" }} onClick={() => { setEmployeeFloorFilter("all"); setEmployeeSectionFilter("all"); setEmployeeDesignationFilter("all"); setSearch(""); }}>Clear filters</button></div><div className="table-wrap"><table><thead><tr>{["Employee ID", "Name", "Phone", "Floor", "Section", "Designation", "Status"].map(x => <th key={x}>{x}</th>)}</tr></thead><tbody>{employeeFilteredEmployees.map(e => <tr key={e.id}><td>{e.emp_code || "—"}</td><td><b>{e.full_name}</b></td><td>{e.phone || "—"}</td><td>{floorName(e.floor_id)}</td><td>{sectionName(e.section_id)}</td><td>{e.designation || "—"}</td><td>{e.active ? "Active" : "Inactive"}</td></tr>)}</tbody></table>{!employeeFilteredEmployees.length && <p className="empty">No employees match the selected search and filters.</p>}</div></section>}
 
-      {page === "Attendance" && <section style={panel}><div className="panel-head"><div><h3>Daily Attendance Register</h3><p className="muted">Mark Present (P) or Absent (A) for each active employee. Re-saving the same date updates existing marks.</p></div><div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}><button style={btn} onClick={() => setAttendanceMarks(v => ({ ...v, ...Object.fromEntries(attendanceFilteredEmployees.map(e => [e.id, "P"] as const)) }))}>Mark visible Present</button><button className="primary" disabled={busy} onClick={saveAttendance}><Save size={16} /> Save / Update</button></div></div><div style={{ display: "flex", gap: 14, flexWrap: "wrap", margin: "10px 0 18px" }}><label>Date <input style={{ ...field, width: 180 }} type="date" value={attendanceDate} onChange={e => setAttendanceDate(e.target.value)} /></label><div style={{ alignSelf: "end" }}>Present: <b style={{ color: "#17824b" }}>{attendancePresent}</b> &nbsp; Absent: <b style={{ color: "#bd3d3d" }}>{attendanceAbsent}</b> &nbsp; Not marked: <b>{Math.max(0, activeEmployees.length - attendancePresent - attendanceAbsent)}</b></div></div><div className="search"><Search size={17} /><input placeholder="Search employee name or ID" value={search} onChange={e => setSearch(e.target.value)} /></div><div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0 16px" }}><label style={{ minWidth: 190, flex: "1 1 190px" }}>Filter by Floor<select style={field} value={attendanceFloorFilter} onChange={e => setAttendanceFloorFilter(e.target.value)}><option value="all">All Floors</option><option value="unassigned">Unassigned Floor</option>{floors.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label><label style={{ minWidth: 190, flex: "1 1 190px" }}>Filter by Section<select style={field} value={attendanceSectionFilter} onChange={e => setAttendanceSectionFilter(e.target.value)}><option value="all">All Sections</option><option value="unassigned">Unassigned Section</option>{sections.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label><label style={{ minWidth: 190, flex: "1 1 190px" }}>Filter by Designation<select style={field} value={attendanceDesignationFilter} onChange={e => setAttendanceDesignationFilter(e.target.value)}><option value="all">All Designations</option><option value="unassigned">Unassigned Designation</option>{designationOptions.map(d => <option key={d} value={d}>{d}</option>)}</select></label><button style={{ ...btn, alignSelf: "end" }} onClick={() => { setAttendanceFloorFilter("all"); setAttendanceSectionFilter("all"); setAttendanceDesignationFilter("all"); setSearch(""); }}>Clear filters</button></div><div className="table-wrap"><table><thead><tr><th>Sl.</th><th>Employee ID</th><th>Employee Name</th><th>Floor</th><th>Section</th><th>Designation</th><th>Present</th><th>Absent</th></tr></thead><tbody>{attendanceFilteredEmployees.map((e, i) => <tr key={e.id}><td>{i + 1}</td><td>{e.emp_code || "—"}</td><td><b>{e.full_name}</b></td><td>{floorName(e.floor_id)}</td><td>{sectionName(e.section_id)}</td><td>{e.designation || "—"}</td><td><input aria-label={`Present ${e.full_name}`} type="radio" style={{ accentColor: "#c6a45c", width: 18, height: 18 }} name={`att-${e.id}`} checked={attendanceMarks[e.id] === "P"} onChange={() => setAttendanceMarks(v => ({ ...v, [e.id]: "P" }))} /></td><td><input aria-label={`Absent ${e.full_name}`} type="radio" style={{ accentColor: "#c6a45c", width: 18, height: 18 }} name={`att-${e.id}`} checked={attendanceMarks[e.id] === "A"} onChange={() => setAttendanceMarks(v => ({ ...v, [e.id]: "A" }))} /></td></tr>)}</tbody></table>{!attendanceFilteredEmployees.length && <p className="empty">No active employees match the selected search and filters.</p>}</div></section>}
+      {page === "Attendance" && <section style={panel}>
+        <div className="panel-head"><div><h3>Employee Grooming &amp; Attendance</h3><p className="muted">Complete grooming checks for each employee. Attendance is updated automatically only when all required checks pass. Half Day requires supervisor confirmation.</p></div></div>
+        <div style={{ display: "flex", gap: 14, flexWrap: "wrap", margin: "10px 0 18px" }}>
+          <label>Date <input style={{ ...field, width: 180 }} type="date" value={attendanceDate} onChange={e => setAttendanceDate(e.target.value)} /></label>
+          <div style={{ alignSelf: "end" }}>Present: <b style={{ color: "#17824b" }}>{attendancePresent}</b> &nbsp; Absent: <b style={{ color: "#bd3d3d" }}>{attendanceAbsent}</b> &nbsp; Half Day: <b style={{ color: "#a36b12" }}>{attendanceHalfDay}</b> &nbsp; Not marked: <b>{Math.max(0, activeEmployees.length - attendancePresent - attendanceAbsent - attendanceHalfDay)}</b></div>
+        </div>
+        <div className="search"><Search size={17} /><input placeholder="Search employee name or ID" value={search} onChange={e => setSearch(e.target.value)} /></div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0 16px" }}>
+          <label style={{ minWidth: 190, flex: "1 1 190px" }}>Filter by Floor<select style={field} value={attendanceFloorFilter} onChange={e => setAttendanceFloorFilter(e.target.value)}><option value="all">All Floors</option><option value="unassigned">Unassigned Floor</option>{floors.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>
+          <label style={{ minWidth: 190, flex: "1 1 190px" }}>Filter by Section<select style={field} value={attendanceSectionFilter} onChange={e => setAttendanceSectionFilter(e.target.value)}><option value="all">All Sections</option><option value="unassigned">Unassigned Section</option>{sections.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+          <label style={{ minWidth: 190, flex: "1 1 190px" }}>Filter by Designation<select style={field} value={attendanceDesignationFilter} onChange={e => setAttendanceDesignationFilter(e.target.value)}><option value="all">All Designations</option><option value="unassigned">Unassigned Designation</option>{designationOptions.map(d => <option key={d} value={d}>{d}</option>)}</select></label>
+          <button style={{ ...btn, alignSelf: "end" }} onClick={() => { setAttendanceFloorFilter("all"); setAttendanceSectionFilter("all"); setAttendanceDesignationFilter("all"); setSearch(""); }}>Clear filters</button>
+        </div>
+        <div className="table-wrap"><table><thead><tr><th>Employee</th><th>Gender / Shift</th><th>Arrival</th><th>Shift start</th><th>Scheduled leave / Closing</th><th>Grooming checklist</th><th>Attendance</th><th>Action</th></tr></thead><tbody>
+          {attendanceFilteredEmployees.map(e => {
+            const d = { ...defaultGroomingDraft(e), ...(groomingDraft[e.id] || {}) };
+            const female = ["female", "f", "ladies"].includes((e.gender || "").toLowerCase());
+            const elevenMale = !female && d.shift_start_time === "11:00";
+            const checks = [ ...(female ? [{ key: "hair_tied", label: "Hair tied" }] : []), { key: "shoes", label: "Shoes" }, { key: "decent_dress", label: "Decent dress" }, { key: "phone_clear", label: "No phone" }, { key: "chocolate_clear", label: "No chocolate" } ];
+            const existing = attendance.find(a => a.employee_id === e.id);
+            return <tr key={e.id}>
+              <td><b>{e.full_name}</b><br/><small>{e.emp_code || "—"} · {floorName(e.floor_id)} / {sectionName(e.section_id)}</small><br/><small>Current attendance: {existing?.status === "P" ? "Present" : existing?.status === "A" ? "Absent" : existing?.status === "H" ? "Half Day" : "Not marked"}</small></td>
+              <td>{e.gender || "Not set"}<br/><small>{e.shift || "Shift not set"}</small></td>
+              <td><input style={{ ...field, minWidth: 105 }} type="time" value={d.arrival_time || ""} onChange={ev => updateGroomingDraft(e, { arrival_time: ev.target.value })}/></td>
+              <td><select style={{ ...field, minWidth: 105 }} value={d.shift_start_time || "10:00"} onChange={ev => { const v = ev.target.value; const end = female ? (v === "10:00" ? "20:00" : v === "10:30" ? "20:30" : "21:00") : (v === "10:00" ? "21:00" : v === "10:30" ? "21:30" : ""); updateGroomingDraft(e, { shift_start_time: v, scheduled_leave_time: end }); }}><option value="10:00">10:00 AM</option><option value="10:30">10:30 AM</option><option value="11:00">11:00 AM</option></select></td>
+              <td>{elevenMale ? <label>Today's closing<input style={{ ...field, minWidth: 110 }} type="time" value={d.closing_time || ""} onChange={ev => updateGroomingDraft(e, { closing_time: ev.target.value })}/></label> : <input style={{ ...field, minWidth: 110 }} type="time" value={d.scheduled_leave_time || ""} onChange={ev => updateGroomingDraft(e, { scheduled_leave_time: ev.target.value })}/>}</td>
+              <td><div style={{ display: "grid", gap: 5 }}>{checks.map(c => <label key={c.key} style={{ display: "flex", gap: 6, alignItems: "center", whiteSpace: "nowrap" }}><input type="checkbox" checked={!!d[c.key]} onChange={ev => updateGroomingDraft(e, { [c.key]: ev.target.checked })}/><small>{c.label}</small></label>)}</div></td>
+              <td><select style={{ ...field, minWidth: 105 }} value={d.attendance_status || "P"} onChange={ev => updateGroomingDraft(e, { attendance_status: ev.target.value, half_day_approved: ev.target.value === "H" ? !!d.half_day_approved : false })}><option value="P">Present</option><option value="A">Absent</option><option value="H">Half Day</option></select>{d.attendance_status === "H" && <label style={{ display: "flex", gap: 5, marginTop: 6, alignItems: "center" }}><input type="checkbox" checked={!!d.half_day_approved} onChange={ev => updateGroomingDraft(e, { half_day_approved: ev.target.checked })}/><small>Supervisor approved</small></label>}{d.attendance_status === "H" && <><small>{female ? "Half-day scheduled leave: 3:40 PM" : "Half-day scheduled leave: 4:10 PM"}</small><input style={{ ...field, marginTop: 5, minWidth: 130 }} placeholder="Approval note" value={d.half_day_approval_note || ""} onChange={ev => updateGroomingDraft(e, { half_day_approval_note: ev.target.value })}/></>}</td>
+              <td><button className="primary" disabled={busy} onClick={() => saveGroomingAndAttendance(e)}><Save size={14}/> Save check</button></td>
+            </tr>;
+          })}
+        </tbody></table>{!attendanceFilteredEmployees.length && <p className="empty">No active employees match the selected search and filters.</p>}</div>
+        <p className="muted" style={{ marginTop: 12 }}>Late arrival is added minute-for-minute to the scheduled leaving time. For Gents on the 11:00 AM shift, enter the actual closing time for the day.</p>
+      </section>}
 
       {page === "Daily Checklist" && <><section style={panel}><div className="panel-head"><div><h3>{showArchive ? "Saved & Archived Checklist Reports" : "Daily Floor Audit Checklist"}</h3><p className="muted">Morning Opening SOP / Night Closing SOP · Task results and notes are saved in the official report.</p></div><div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}><button style={btn} onClick={() => { setShowArchive(!showArchive); }}>{showArchive ? "Back to Active Audit" : <><Archive size={15} /> Saved Reports</>}</button>{isAdmin && <button className="primary" onClick={() => { setForm({ department: "General", shift_type: "both", sort_order: tasks.length + 1 }); setShowForm(true); }}><Plus size={15} /> Add SOP Task</button>}</div></div>
         {!showArchive ? <><div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 12, marginBottom: 16 }}><label>Assigned Floor<select style={field} value={checkFloor} disabled={!isAdmin} onChange={e => { setCheckFloor(e.target.value); setCheckResults({}); }}><option value="">Choose floor</option>{allowedFloors.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label><label>Shift SOP<select style={field} value={checkShift} onChange={e => { setCheckShift(e.target.value as any); setCheckResults({}); }}><option value="opening">☀ Morning Opening SOP</option><option value="closing">☾ Night Closing SOP</option></select></label><label>Floor Manager<input style={field} value={checkManager} onChange={e => setCheckManager(e.target.value)} /></label><label>Audit Date<input style={field} type="date" value={today} readOnly /></label></div><div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(140px,1fr))", gap: 10, marginBottom: 12 }}><Metric label="Total Tasks" value={`${checkDone} / ${checklistTasks.length}`} /><Metric label="Compliant" value={String(checkCount("compliant"))} /><Metric label="Need Action" value={String(checkCount("need_action"))} /><Metric label="Compliance Score" value={`${checkScore}%`} /></div><div style={{ background: "#edf1f5", height: 9, borderRadius: 20, overflow: "hidden", marginBottom: 14 }}><div style={{ width: `${checklistTasks.length ? checkDone / checklistTasks.length * 100 : 0}%`, background: "#198754", height: "100%" }} /></div><div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 14 }}><button style={btn} onClick={() => setCheckDepartment("All Departments")}>All Departments</button>{departments.filter(x => x !== "All Departments").map(d => <button key={d} style={{ ...btn, background: checkDepartment === d ? "#c6a45c" : "white", color: checkDepartment === d ? "#18382f" : "#07543f" }} onClick={() => setCheckDepartment(d)}>{d}</button>)}</div><div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}><button style={btn} onClick={() => setCheckResults(v => { const n = { ...v }; checklistTasks.forEach(t => n[t.id] = { result: "compliant", note: n[t.id]?.note || "" }); return n; })}>Fill Rest Compliant</button><button style={btn} onClick={() => setCheckResults({})}>Reset current answers</button><button style={btn} onClick={() => setCheckDepartment("All Departments")}>Show All Departments</button></div>
@@ -278,3 +415,4 @@ function Stat({ title, value, hint }: { title: string; value: string; hint: stri
 function Metric({ label, value }: { label: string; value: string }) { return <div style={{ border: "1px solid #e1e7ee", borderRadius: 10, padding: 12, background: "#fff" }}><small style={{ color: "#73869a" }}>{label}</small><div style={{ fontSize: 23, fontWeight: 700, color: "#142b43" }}>{value}</div></div>; }
 function Field({ label, value, set, type = "text", required = false }: { label: string; value: any; set: (v: string) => void; type?: string; required?: boolean }) { return <label style={{ display: "block", margin: "10px 0" }}>{label}<input style={field} type={type} value={value} required={required} onChange={e => set(e.target.value)} /></label>; }
 function ReportsPanel({ fromDate, toDate, setFromDate, setToDate, reportType, setReportType, onLoad, busy }: any) { return <section style={panel}><div className="panel-head"><div><h3>Reports & Exports</h3><p className="muted">Choose a report and date range. Export downloads the filtered rows as CSV.</p></div><Download /></div><div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 12 }}><label>Report type<select style={field} value={reportType} onChange={e => setReportType(e.target.value)}><option value="attendance">Attendance</option><option value="stock">Stock</option><option value="sales">Sales</option><option value="checklist">Submitted Checklists</option></select></label><label>From date<input style={field} type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} /></label><label>To date<input style={field} type="date" value={toDate} onChange={e => setToDate(e.target.value)} /></label></div><button className="primary" style={{ marginTop: 16 }} disabled={busy} onClick={onLoad}><Download size={16} /> {busy ? "Preparing…" : "Export CSV"}</button><p className="muted" style={{ marginTop: 14 }}>PDF formatting, combined stock-versus-sales analysis and Excel workbook exports are the next reporting enhancements. This first version exports the selected source rows without inventing missing values.</p></section>; }
+
