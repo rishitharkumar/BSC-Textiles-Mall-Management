@@ -211,93 +211,117 @@ export default function App() {
     setGroomingDraft(v => ({ ...v, [employee.id]: { ...defaultGroomingDraft(employee), ...(v[employee.id] || {}), ...patch } }));
   }
 
-  async function saveGroomingAndAttendance(employee: Employee) {
+  async function saveAllGroomingAndAttendance() {
     if (!supabase || !session || !profile) return;
-    const draft = { ...defaultGroomingDraft(employee), ...(groomingDraft[employee.id] || {}) };
-    const isFemale = ["female", "f", "ladies"].includes((employee.gender || "").toLowerCase());
-    if (!draft.attendance_status) {
-      setError(`Select Present, Absent or Half Day for ${employee.full_name} before saving.`); return;
-    }
-    if (draft.attendance_status === "A") {
-      setBusy(true); setError(""); setNotice("");
-      try {
-        const { error: absentError } = await supabase.from("attendance_daily").upsert({
-          employee_id: employee.id, work_date: attendanceDate, status: "A", marked_by: session.user.id,
-          note: "Absent marked by supervisor/floor-in-charge."
-        }, { onConflict: "employee_id,work_date" });
-        if (absentError) throw absentError;
-        setNotice(`${employee.full_name}: attendance saved as Absent.`);
-        await loadAll();
-      } catch (err: any) { setError(err.message || "Could not save absent attendance."); }
-      finally { setBusy(false); }
-      return;
-    }
-    const items = {
-      ...(isFemale ? { hair_tied: !!draft.hair_tied } : {}),
-      shoes: !!draft.shoes,
-      decent_dress: !!draft.decent_dress,
-      phone_not_used: !!draft.phone_clear,
-      no_chocolate: !!draft.chocolate_clear
-    };
-    const groomingPassed = Object.values(items).every(Boolean);
-    if (!groomingPassed) {
-      const missing = Object.entries(items).filter(([, passed]) => !passed).map(([key]) => ({
-        hair_tied: "Hair tied", shoes: "Shoes", decent_dress: "Decent dress",
-        phone_not_used: "No phone", no_chocolate: "No chocolate"
-      } as Record<string, string>)[key] || key);
-      setError(`${employee.full_name}: cannot save ${draft.attendance_status === "H" ? "Half Day" : "Present"}. Complete these grooming checks first: ${missing.join(", ")}.`);
-      return;
-    }
-    if (!draft.arrival_time || !draft.shift_start_time) {
-      setError(`Enter arrival time and shift start time for ${employee.full_name}.`); return;
-    }
-    const isMaleEleven = !isFemale && draft.shift_start_time === "11:00";
-    if (draft.attendance_status === "H" && !draft.half_day_approved) {
-      setError(`Half Day for ${employee.full_name} requires supervisor/floor-in-charge confirmation.`); return;
-    }
-    const scheduledLeave = draft.attendance_status === "H"
-      ? (isFemale ? "15:40" : "16:10")
-      : (isMaleEleven ? draft.closing_time : draft.scheduled_leave_time);
-    if (!scheduledLeave) {
-      setError(isMaleEleven ? `Enter today's closing time for ${employee.full_name}.` : `Enter scheduled leaving time for ${employee.full_name}.`); return;
-    }
-    const startMins = timeMinutes(draft.shift_start_time);
-    const arrivalMins = timeMinutes(draft.arrival_time);
-    const leaveMins = timeMinutes(scheduledLeave);
-    if (startMins === null || arrivalMins === null || leaveMins === null) {
-      setError("Enter valid times in 24-hour format."); return;
-    }
-    const lateMinutes = Math.max(0, arrivalMins - startMins);
-    const expectedLeave = timeFromMinutes(leaveMins + lateMinutes);
     setBusy(true); setError(""); setNotice("");
     try {
-      const { error: groomingError } = await supabase.from("grooming_checks").upsert({
-        employee_id: employee.id, work_date: attendanceDate, gender: employee.gender || "",
-        grooming_items: items, grooming_passed: groomingPassed,
-        arrival_time: draft.arrival_time, shift_start_time: draft.shift_start_time,
-        scheduled_leave_time: scheduledLeave, expected_leave_time: expectedLeave,
-        closing_time: isMaleEleven ? draft.closing_time : null,
-        attendance_status: draft.attendance_status,
-        half_day_approved: draft.attendance_status === "H" && !!draft.half_day_approved,
-        half_day_approved_by: draft.attendance_status === "H" && draft.half_day_approved ? session.user.id : null,
-        half_day_approval_note: draft.half_day_approval_note || null,
-        checked_by: session.user.id, updated_at: new Date().toISOString()
-      }, { onConflict: "employee_id,work_date" });
-      if (groomingError) throw groomingError;
-      if (groomingPassed) {
-        const { error: attendanceError } = await supabase.from("attendance_daily").upsert({
+      const attendancePayload: any[] = [];
+      const groomingPayload: any[] = [];
+      const validationErrors: string[] = [];
+      let selectedCount = 0;
+
+      for (const employee of attendanceFilteredEmployees) {
+        const draft = { ...defaultGroomingDraft(employee), ...(groomingDraft[employee.id] || {}) };
+        const status = draft.attendance_status || "";
+        if (!status) continue;
+        selectedCount++;
+
+        if (status === "A") {
+          attendancePayload.push({
+            employee_id: employee.id, work_date: attendanceDate, status: "A",
+            marked_by: session.user.id,
+            note: "Absent marked by supervisor/floor-in-charge."
+          });
+          continue;
+        }
+
+        const isFemale = ["female", "f", "ladies"].includes((employee.gender || "").toLowerCase());
+        const items = {
+          ...(isFemale ? { hair_tied: !!draft.hair_tied } : {}),
+          shoes: !!draft.shoes,
+          decent_dress: !!draft.decent_dress,
+          phone_not_used: !!draft.phone_clear,
+          no_chocolate: !!draft.chocolate_clear
+        };
+        const missing = Object.entries(items).filter(([, passed]) => !passed).map(([key]) => ({
+          hair_tied: "Hair tied", shoes: "Shoes", decent_dress: "Decent dress",
+          phone_not_used: "No phone", no_chocolate: "No chocolate"
+        } as Record<string, string>)[key] || key);
+        if (missing.length) {
+          validationErrors.push(`${employee.full_name}: ${missing.join(", ")}`);
+          continue;
+        }
+        if (status === "H" && !draft.half_day_approved) {
+          validationErrors.push(`${employee.full_name}: Half Day needs supervisor approval`);
+          continue;
+        }
+        if (!draft.arrival_time || !draft.shift_start_time) {
+          validationErrors.push(`${employee.full_name}: enter arrival time and shift start`);
+          continue;
+        }
+
+        const isMaleEleven = !isFemale && draft.shift_start_time === "11:00";
+        const scheduledLeave = status === "H"
+          ? (isFemale ? "15:40" : "16:10")
+          : (isMaleEleven ? draft.closing_time : draft.scheduled_leave_time);
+        if (!scheduledLeave) {
+          validationErrors.push(`${employee.full_name}: enter ${isMaleEleven ? "today's closing time" : "scheduled leaving time"}`);
+          continue;
+        }
+        const startMins = timeMinutes(draft.shift_start_time);
+        const arrivalMins = timeMinutes(draft.arrival_time);
+        const leaveMins = timeMinutes(scheduledLeave);
+        if (startMins === null || arrivalMins === null || leaveMins === null) {
+          validationErrors.push(`${employee.full_name}: enter valid arrival and leaving times`);
+          continue;
+        }
+        const lateMinutes = Math.max(0, arrivalMins - startMins);
+        const expectedLeave = timeFromMinutes(leaveMins + lateMinutes);
+
+        groomingPayload.push({
+          employee_id: employee.id, work_date: attendanceDate, gender: employee.gender || "",
+          grooming_items: items, grooming_passed: true,
+          arrival_time: draft.arrival_time, shift_start_time: draft.shift_start_time,
+          scheduled_leave_time: scheduledLeave, expected_leave_time: expectedLeave,
+          closing_time: isMaleEleven ? draft.closing_time : null,
+          attendance_status: status,
+          half_day_approved: status === "H" && !!draft.half_day_approved,
+          half_day_approved_by: status === "H" && draft.half_day_approved ? session.user.id : null,
+          half_day_approval_note: draft.half_day_approval_note || null,
+          checked_by: session.user.id, updated_at: new Date().toISOString()
+        });
+        attendancePayload.push({
           employee_id: employee.id, work_date: attendanceDate,
-          status: draft.attendance_status === "H" ? "H" : "P", marked_by: session.user.id,
-          note: draft.attendance_status === "H" ? (draft.half_day_approval_note || "Half Day approved by supervisor/floor-in-charge") : `Grooming cleared. Expected leaving time ${expectedLeave}.`
-        }, { onConflict: "employee_id,work_date" });
-        if (attendanceError) throw attendanceError;
+          status: status === "H" ? "H" : "P", marked_by: session.user.id,
+          note: status === "H"
+            ? (draft.half_day_approval_note || "Half Day approved by supervisor/floor-in-charge")
+            : `Grooming cleared. Expected leaving time ${expectedLeave}.`
+        });
       }
-      setNotice(groomingPassed
-        ? `${employee.full_name}: grooming saved and attendance updated to ${draft.attendance_status === "H" ? "Half Day" : "Present"}. Expected leaving time: ${expectedLeave}.`
-        : `${employee.full_name}: grooming check saved with action required. Attendance was not automatically marked Present.`);
+
+      if (!selectedCount) {
+        setError("No attendance statuses are selected. Select Present, Absent or Half Day for the employees you want to save.");
+        return;
+      }
+      if (validationErrors.length) {
+        setError(`Please correct these employees before saving. No records were saved:\n${validationErrors.slice(0, 12).join("\n")}${validationErrors.length > 12 ? `\n…and ${validationErrors.length - 12} more.` : ""}`);
+        return;
+      }
+
+      if (groomingPayload.length) {
+        const { error: groomingError } = await supabase.from("grooming_checks").upsert(groomingPayload, { onConflict: "employee_id,work_date" });
+        if (groomingError) throw groomingError;
+      }
+      const { error: attendanceError } = await supabase.from("attendance_daily").upsert(attendancePayload, { onConflict: "employee_id,work_date" });
+      if (attendanceError) throw attendanceError;
+
+      setNotice(`Successfully saved attendance for ${attendancePayload.length} employee(s), including ${groomingPayload.length} grooming check(s).`);
       await loadAll();
-    } catch (err: any) { setError(err.message || "Could not save grooming check and attendance."); }
-    finally { setBusy(false); }
+    } catch (err: any) {
+      setError(err.message || "Could not save all attendance records.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function addStockOrSales(e: FormEvent, table: "stock_entries" | "sales_entries") {
@@ -389,7 +413,7 @@ export default function App() {
           <label style={{ minWidth: 190, flex: "1 1 190px" }}>Filter by Designation<select style={field} value={attendanceDesignationFilter} onChange={e => setAttendanceDesignationFilter(e.target.value)}><option value="all">All Designations</option><option value="unassigned">Unassigned Designation</option>{designationOptions.map(d => <option key={d} value={d}>{d}</option>)}</select></label>
           <button style={{ ...btn, alignSelf: "end" }} onClick={() => { setAttendanceFloorFilter("all"); setAttendanceSectionFilter("all"); setAttendanceDesignationFilter("all"); setSearch(""); }}>Clear filters</button>
         </div>
-        <div className="table-wrap"><table><thead><tr><th>Employee</th><th>Gender / Shift</th><th>Arrival</th><th>Shift start</th><th>Scheduled leave / Closing</th><th>Grooming checklist</th><th>Attendance</th><th>Action</th></tr></thead><tbody>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", margin: "12px 0" }}><p className="muted" style={{ margin: 0 }}>One save applies to all selected attendance statuses in the employee list below. Employees left as Not marked are skipped.</p><button className="primary" disabled={busy || attendanceFilteredEmployees.length === 0} onClick={saveAllGroomingAndAttendance}><Save size={15}/> {busy ? "Saving…" : "Save All Attendance"}</button></div><div className="table-wrap"><table><thead><tr><th>Employee</th><th>Gender / Shift</th><th>Arrival</th><th>Shift start</th><th>Scheduled leave / Closing</th><th>Grooming checklist</th><th>Attendance</th></tr></thead><tbody>
           {attendanceFilteredEmployees.map(e => {
             const d = { ...defaultGroomingDraft(e), ...(groomingDraft[e.id] || {}) };
             const female = ["female", "f", "ladies"].includes((e.gender || "").toLowerCase());
@@ -405,7 +429,6 @@ export default function App() {
               <td>{elevenMale ? <label>Today's closing<input style={{ ...field, minWidth: 110 }} type="time" value={d.closing_time || ""} onChange={ev => updateGroomingDraft(e, { closing_time: ev.target.value })}/></label> : <input style={{ ...field, minWidth: 110 }} type="time" value={d.scheduled_leave_time || ""} onChange={ev => updateGroomingDraft(e, { scheduled_leave_time: ev.target.value })}/>}</td>
               <td><div style={{ display: "grid", gap: 5 }}>{checks.map(c => <label key={c.key} style={{ display: "flex", gap: 6, alignItems: "center", whiteSpace: "nowrap" }}><input type="checkbox" checked={!!d[c.key]} onChange={ev => updateGroomingDraft(e, { [c.key]: ev.target.checked })}/><small>{c.label}</small></label>)}</div></td>
               <td><select style={{ ...field, minWidth: 105 }} value={selectedAttendanceStatus} onChange={ev => updateGroomingDraft(e, { attendance_status: ev.target.value, half_day_approved: ev.target.value === "H" ? !!d.half_day_approved : false })}><option value="">Not marked</option><option value="P">Present</option><option value="A">Absent</option><option value="H">Half Day</option></select>{selectedAttendanceStatus === "H" && <label style={{ display: "flex", gap: 5, marginTop: 6, alignItems: "center" }}><input type="checkbox" checked={!!d.half_day_approved} onChange={ev => updateGroomingDraft(e, { half_day_approved: ev.target.checked })}/><small>Supervisor approved</small></label>}{selectedAttendanceStatus === "H" && <><small>{female ? "Half-day scheduled leave: 3:40 PM" : "Half-day scheduled leave: 4:10 PM"}</small><input style={{ ...field, marginTop: 5, minWidth: 130 }} placeholder="Approval note" value={d.half_day_approval_note || ""} onChange={ev => updateGroomingDraft(e, { half_day_approval_note: ev.target.value })}/></>}</td>
-              <td><button className="primary" disabled={busy} onClick={() => saveGroomingAndAttendance(e)}><Save size={14}/> Save check</button></td>
             </tr>;
           })}
         </tbody></table>{!attendanceFilteredEmployees.length && <p className="empty">No active employees match the selected search and filters.</p>}</div>
